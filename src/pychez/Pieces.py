@@ -59,12 +59,12 @@ class BasePiece:
 
 class Pawn(BasePiece):
 
+    def __post_init__(self):
+        super().__post_init__()
+        self.MovementDirection = 1 if self.Color == "WHITE" else -1
+
     def BaseLetter(self) -> str:
         return "p"
-
-    @property
-    def MovementDirection(self) -> int:
-        return 1 if self.Color == "WHITE" else -1
     
     def MovementPattern(self) -> MovePattern:
         return MovePattern(MoveKind.PAWN)

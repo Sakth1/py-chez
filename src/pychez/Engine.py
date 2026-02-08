@@ -1,4 +1,7 @@
 from dataclasses import dataclass, asdict
+from enum import Enum, auto
+from typing import Optional
+
 try:
     from .ChessBoard import Board
     from .Pieces import BasePiece, Pawn, Bishop, Rook, Queen, King, Knight, MoveKind, MovePattern
@@ -12,9 +15,27 @@ class MoveRecordTemplate:
     From: str
     To: str
     Piece: BasePiece
+    MoveType: str
+    CapturedPiece: Optional[BasePiece] = None
+    CapturedAt: Optional[str] = None
 
     def ToDict(self):
         return asdict(self)
+
+
+class MoveType(Enum):
+    NORMAL = auto()
+    CAPTURE = auto()
+    EN_PASSANT = auto()
+
+
+@dataclass
+class MoveTemplate:
+    From: str
+    To: str
+    Piece: BasePiece
+    MovedType: MoveType
+    CapturedAt: Optional[str] = None
     
 class Chess:
     def __init__(self):
@@ -90,7 +111,6 @@ class Chess:
 
         # diagonal captures
         last_move = self.History[-1] if self.History else None
-        print(last_move)
         for side_col in [col - 1, col + 1]:
             if not self.InBounds(one_step_row, side_col):
                 continue
@@ -98,16 +118,15 @@ class Chess:
             if self.IsEnemy(one_step_row, side_col, pawn.Color):
                 moves.append(self.IndexToPos(one_step_row, side_col))
 
+            # en passant
             elif (
                 self.IsEmpty(one_step_row, side_col)
                 and last_move is not None
                 and isinstance(last_move.Piece, Pawn)
                 and last_move.Piece.Color != pawn.Color
             ):
-                #print("last move", last_move)
                 last_from_row, _ = self.board._PosToIndex(last_move.From)
                 last_to_row, last_to_col = self.board._PosToIndex(last_move.To)
-                print("last from row", last_from_row, "last to row", last_to_row, "last to col", last_to_col)
                 if (
                     abs(last_from_row - last_to_row) == 2
                     and last_to_row == row
@@ -167,30 +186,107 @@ class Chess:
             return
 
         move_successful = False
+        captured_piece = None
         print(f"Moving {type(piece)} from {FromPos} to {ToPos}")
 
         if ToPos in piece.ValidMoves:
-            self.board.MovePiece(FromPos, ToPos)
+            move = self._BuildMove(FromPos, ToPos, piece)
+            captured_piece = self._ApplyMove(move)
             move_successful = True
 
-        if not move_successful:
-            print("Invalid move")
-            return
-        
-        self.History.append(MoveRecordTemplate(FromPos, ToPos, piece))
+        if move_successful is True:        
+            self.History.append(
+                MoveRecordTemplate(
+                    FromPos,
+                    ToPos,
+                    piece,
+                    move.MovedType.name,
+                    captured_piece,
+                    move.CapturedAt,
+                )
+            )
 
-        self.switch_turn()
-        #self.board.DisplayBoard()
-        self.GenerateValidMoves()
+            self.switch_turn()
+            self.board.DisplayBoard()
+            self.GenerateValidMoves()
+
+    def _BuildMove(self, from_pos: str, to_pos: str, piece: BasePiece) -> MoveTemplate:
+        to_row, to_col = self.board._PosToIndex(to_pos)
+        to_piece = self.board.grid[to_row - 1][to_col - 1]
+
+        if isinstance(piece, Pawn):
+            en_passant_capture_pos = self._TryGetEnPassantCapturePos(from_pos, to_pos, piece)
+            if en_passant_capture_pos is not None:
+                return MoveTemplate(
+                    from_pos,
+                    to_pos,
+                    piece,
+                    MoveType.EN_PASSANT,
+                    en_passant_capture_pos,
+                )
+
+        if to_piece is not None:
+            return MoveTemplate(from_pos, to_pos, piece, MoveType.CAPTURE)
+
+        return MoveTemplate(from_pos, to_pos, piece, MoveType.NORMAL)
+
+    def _ApplyMove(self, move: MoveTemplate) -> Optional[BasePiece]:
+        captured_piece = None
+
+        if move.MovedType == MoveType.EN_PASSANT and move.CapturedAt is not None:
+            captured_piece = self.board.GetPiece(move.CapturedAt)
+            self.board.SetPiece(move.CapturedAt, None)
+        elif move.MovedType == MoveType.CAPTURE:
+            captured_piece = self.board.GetPiece(move.To)
+
+        self.board.MovePiece(move.From, move.To)
+        return captured_piece
+
+    def _TryGetEnPassantCapturePos(self, from_pos: str, to_pos: str, pawn: Pawn) -> Optional[str]:
+        from_row, from_col = self.board._PosToIndex(from_pos)
+        to_row, to_col = self.board._PosToIndex(to_pos)
+
+        # En passant can only be a diagonal move into an empty square.
+        if abs(to_col - from_col) != 1:
+            return None
+        if not self.IsEmpty(to_row, to_col):
+            return None
+
+        direction = pawn.MovementDirection
+        if from_row - to_row != direction:
+            return None
+
+        capture_row = from_row
+        capture_col = to_col
+        captured_piece = self.board.grid[capture_row - 1][capture_col - 1]
+        if captured_piece is None or not isinstance(captured_piece, Pawn):
+            return None
+        if captured_piece.Color == pawn.Color:
+            return None
+
+        # Keep this aligned with generation: only immediately after enemy two-step pawn move.
+        if not self.History:
+            return None
+        last_move = self.History[-1]
+        if not isinstance(last_move.Piece, Pawn) or last_move.Piece.Color == pawn.Color:
+            return None
+        last_from_row, _ = self.board._PosToIndex(last_move.From)
+        last_to_row, last_to_col = self.board._PosToIndex(last_move.To)
+        if abs(last_from_row - last_to_row) != 2:
+            return None
+        if last_to_row != from_row or last_to_col != to_col:
+            return None
+
+        return self.IndexToPos(capture_row, capture_col)
         
 
     def _simulate_(self):
         self.Start()
         self.MovePiece("E2", "E4")
         self.MovePiece("D7", "D5")
-        self.MovePiece("F2", "F4")
-        self.MovePiece("D5", "D4")
-        print(self.board.GetPiece("E4").ValidMoves)
+        self.MovePiece("E4", "E5")
+        self.MovePiece("F7", "F5")
+        self.MovePiece("E5", "F6")
 
     def PlayInCLI(self):
         self.Start()
